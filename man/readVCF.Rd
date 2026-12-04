@@ -12,7 +12,8 @@ readVCF(
   vcfFile = "",
   assembly = "assembly38",
   distSplicThreshold = "full",
-  synonymous = TRUE
+  synonymous = TRUE,
+  utrCADD = 10
 )
 }
 \arguments{
@@ -35,6 +36,11 @@ Default \code{20}.}
 exon-intron boundary for intronic variants to be retained. Use \code{"full"}
 or \code{Inf} to include all intronic variants regardless of distance.
 Default \code{"full"}.}
+
+\item{utrCADD}{Numeric. 5' and 3' UTR variants (\code{5_prime_UTR_variant},
+\code{3_prime_UTR_variant}; VEP impact MODIFIER) are kept when their
+\code{CADD_PHRED} is strictly greater than this value. Default \code{10}.
+Use \code{NA} to discard all UTR variants (previous behaviour).}
 
 \item{synonymous}{Logical. If \code{TRUE} (default), synonymous variants are
 included. If \code{FALSE}, synonymous variants without splicing consequence

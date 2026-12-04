@@ -30,6 +30,10 @@
 #'   exon-intron boundary for intronic variants to be retained. Use \code{"full"}
 #'   or \code{Inf} to include all intronic variants regardless of distance.
 #'   Default \code{"full"}.
+#' @param utrCADD Numeric. 5' and 3' UTR variants (\code{5_prime_UTR_variant},
+#'   \code{3_prime_UTR_variant}; VEP impact MODIFIER) are kept when their
+#'   \code{CADD_PHRED} is strictly greater than this value. Default \code{10}.
+#'   Use \code{NA} to discard all UTR variants (previous behaviour).
 #' @param synonymous Logical. If \code{TRUE} (default), synonymous variants are
 #'   included. If \code{FALSE}, synonymous variants without splicing consequence
 #'   are discarded.
@@ -57,7 +61,8 @@
 #'                     synonymous  = TRUE)
 #' }
 readVCF <- function(sampleName = "", filter="", geneQuality=20, readDepth=10,
-                    vcfFile = "", assembly="assembly38", distSplicThreshold="full", synonymous=TRUE) {
+                    vcfFile = "", assembly="assembly38", distSplicThreshold="full", synonymous=TRUE,
+                    utrCADD = 10) {
  
   # 1. Load Blacklist
   dest <- system.file(paste("extdata", assembly, sep="/"), package="ClinPrior")
@@ -161,6 +166,7 @@ readVCF <- function(sampleName = "", filter="", geneQuality=20, readDepth=10,
   ConsequencePOS <- match("Consequence", meta)
   ImpactPOS      <- match("IMPACT",      meta)
   cDNAPOS        <- match("HGVSc",       meta)
+  CaddPOS        <- match("CADD_PHRED",  meta)
   
   # One row per variant and gene, with the most severe CSQ entry of each gene
   if(nrow(df) > 0) {
@@ -175,6 +181,8 @@ readVCF <- function(sampleName = "", filter="", geneQuality=20, readDepth=10,
   consequence <- stri_list2matrix(lapply(csq_split, `[`, ConsequencePOS), byrow=TRUE)[,1]
   impact      <- stri_list2matrix(lapply(csq_split, `[`, ImpactPOS), byrow=TRUE)[,1]
   cDNA        <- stri_list2matrix(lapply(csq_split, `[`, cDNAPOS), byrow=TRUE)[,1]
+  cadd        <- if(is.na(CaddPOS)) rep(NA_real_, length(csq_split)) else
+    suppressWarnings(as.numeric(stri_list2matrix(lapply(csq_split, `[`, CaddPOS), byrow=TRUE)[,1]))
   
   # 7. Splicing and Impact filters
   # Resolve distSplicThreshold: "full" or Inf means no distance limit
@@ -198,7 +206,11 @@ readVCF <- function(sampleName = "", filter="", geneQuality=20, readDepth=10,
     pos_intron & !is.na(dist_num) & abs(dist_num) <= distSplicThreshold
   }
   
-  keep <- grepl("HIGH|MODERATE|LOW", impact) | keep_intron
+  # 5'/3' UTR variants (MODIFIER) with CADD_PHRED > utrCADD
+  keep_utr <- if(is.na(utrCADD)) rep(FALSE, length(consequence)) else
+    grepl("5_prime_UTR_variant|3_prime_UTR_variant", consequence) & !is.na(cadd) & cadd > utrCADD
+  
+  keep <- grepl("HIGH|MODERATE|LOW", impact) | keep_intron | keep_utr
   if(!synonymous) {
     synom_no_splice <- grepl("synonymous", consequence) & !grepl("splice", consequence)
     keep <- keep & !synom_no_splice

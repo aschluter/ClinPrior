@@ -21,7 +21,10 @@ priorBestVariant(
   splicingMode = "vep",
   splicingDistance = 1000,
   splicingWorkers = 8,
-  discard_zero_score = FALSE
+  discard_zero_score = FALSE,
+  regCADD = 10,
+  regScore = 0.05,
+  regDivisor = 10
 )
 }
 \arguments{
@@ -103,6 +106,22 @@ variants <- readVCF("sample.vep.vcf.gz", sampleName = "sample1",
                     assembly = "assembly38", geneQuality = 20,
                     readDepth = 10, distSplicThreshold = "vep",
                     synonymous = TRUE)
+
+\item{regCADD}{Numeric. Regulatory variants: 5' and 3' UTR variants
+(\code{5_prime_UTR_variant}, \code{3_prime_UTR_variant}) with
+\code{CADD_PHRED} strictly greater than this value and no HIGH, MODERATE
+or splicing evidence. Default \code{10} (same as \code{utrCADD} in
+\code{readVCF()}). Use \code{NA} to disable regulatory scoring.}
+
+\item{regScore}{Numeric. Base VariantScore of regulatory variants.
+Default \code{0.05}. From there they follow the same rules as any other
+variant (HOM, CmpHET, HET division when CADD < 20, C1KB in assembly38),
+are not zeroed as variants without functional evidence, and can form
+CmpHET pairs.}
+
+\item{regDivisor}{Numeric. Final rule: the VariantScore of a regulatory
+variant is divided by this value in every inheritance mode (HOM, HET,
+CmpHET, XLink). Default \code{10}.}
 
 HPOpatient <- c("HP:0004481", "HP:0002376", "HP:0001257", "HP:0001250",
                 "HP:0000238", "HP:0002922", "HP:0000365")

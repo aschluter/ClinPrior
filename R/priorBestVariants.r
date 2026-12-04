@@ -81,6 +81,19 @@
 #'   \code{MaxentScanClinPrior()} in \code{splicingMode = "full"}. Default \code{8}.
 #' @param discard_zero_score Logical. If \code{TRUE}, removes rows where
 #'   \code{VariantScore == 0} from the final output table. Default \code{FALSE}.
+#' @param regCADD Numeric. Regulatory variants: 5' and 3' UTR variants
+#'   (\code{5_prime_UTR_variant}, \code{3_prime_UTR_variant}) with
+#'   \code{CADD_PHRED} strictly greater than this value and no HIGH, MODERATE
+#'   or splicing evidence. Default \code{10} (same as \code{utrCADD} in
+#'   \code{readVCF()}). Use \code{NA} to disable regulatory scoring.
+#' @param regScore Numeric. Base VariantScore of regulatory variants.
+#'   Default \code{0.05}. From there they follow the same rules as any other
+#'   variant (HOM, CmpHET, HET division when CADD < 20, C1KB in assembly38),
+#'   are not zeroed as variants without functional evidence, and can form
+#'   CmpHET pairs.
+#' @param regDivisor Numeric. Final rule: the VariantScore of a regulatory
+#'   variant is divided by this value in every inheritance mode (HOM, HET,
+#'   CmpHET, XLink). Default \code{10}.
 #'
 #' @return A \code{data.frame} of prioritized variants sorted by \code{OrderScore}
 #'   (descending), with a \code{ClinPriorPosition} rank column prepended. The
@@ -130,7 +143,11 @@ priorBestVariant <- function(variants, sampleName, filter="", isCodingVar=TRUE,
                              # -- Output filters -----------------------------------------------------
                              # discard_zero_score: if TRUE (default FALSE), removes rows where
                              #   VariantScore == 0 from the final table.
-                             discard_zero_score = FALSE
+                             discard_zero_score = FALSE,
+                             # -- Regulatory variants (5'/3' UTR with CADD > regCADD) -----------------
+                             regCADD     = 10,
+                             regScore    = 0.05,
+                             regDivisor  = 10
 ) {
   
   # Initialise reticulate in the main process BEFORE starting workers
@@ -223,6 +240,13 @@ priorBestVariant <- function(variants, sampleName, filter="", isCodingVar=TRUE,
   is_XL  <- variants$CHROM == "X" & !gt %in% c("0/0","0|0")
   
   is_coding <- biotype == "protein_coding"
+  
+  # -- Regulatory variants -----------------------------------------------------
+  # 5'/3' UTR variants (impact MODIFIER) with CADD_PHRED > regCADD. Splicing
+  # evidence is excluded inside calcScore (it already scores as splicing).
+  is_reg <- if(is.na(regCADD)) rep(FALSE, length(consequence)) else
+    grepl("5_prime_UTR_variant|3_prime_UTR_variant", consequence) &
+      !impact %in% c("HIGH", "MODERATE") & !is.na(cadd) & cadd > regCADD
   
   # -- Gene constraint metrics -----------------------------------------------
   # geneConstraints is keyed by Entrez ID or, for some genes, only by Ensembl ID
@@ -545,6 +569,10 @@ priorBestVariant <- function(variants, sampleName, filter="", isCodingVar=TRUE,
     sp2_full <- sp_full_only & !hi
     s[sp2_full] <- s[sp2_full] + 0.05
     
+    # REGULATORY (5'/3' UTR with CADD > regCADD, no HIGH/MODERATE/splicing evidence)
+    rg <- is_reg[idx] & !hi & !mo & !sp
+    s[rg] <- s[rg] + regScore
+    
     # C1KB z-score bonus - only applied when assembly == "assembly38"
     if(assembly == "assembly38") {
       is_intron_var <- grepl("intron_variant", consequence[idx], ignore.case=TRUE)
@@ -584,8 +612,11 @@ priorBestVariant <- function(variants, sampleName, filter="", isCodingVar=TRUE,
     }
     
     # Zero out variants with no functional evidence
-    s[!sp & !hi & !mo] <- 0
-    round(s, 4)
+    s[!sp & !hi & !mo & !rg] <- 0
+    
+    # Regulatory variants: final score divided by regDivisor in every mode
+    s[rg] <- s[rg] / regDivisor
+    round(s, 5)
   }
   
   # -- ClinPriorScore: integrates variant evidence with phenotypic score ------
@@ -623,6 +654,13 @@ priorBestVariant <- function(variants, sampleName, filter="", isCodingVar=TRUE,
   
   # -- CmpHET candidate pool -------------------------------------------------
   het_idx_all <- which(is_HET & keep_AR)
+  # Only variants with VariantScore > 0 (HIGH, MODERATE, splicing or regulatory
+  # evidence; the same criterion as the CmpHET bonus) can form a CmpHET pair. Before,
+  # a gene with one damaging variant and one score-0 variant (synonymous,
+  # intronic without splicing effect, UTR...) entered the CmpHET table and,
+  # with discard_zero_score = TRUE, showed a single variant.
+  if(length(het_idx_all) > 0)
+    het_idx_all <- het_idx_all[calcScore(het_idx_all, "HET") > 0]
   
   cmphet_gene_all <- gene_symbol[het_idx_all]
   null_pos_all    <- which(is.na(cmphet_gene_all) | cmphet_gene_all == "")
@@ -879,7 +917,7 @@ priorBestVariant <- function(variants, sampleName, filter="", isCodingVar=TRUE,
     cat("cisPhasedOut:", cis_phased_out[i],
         if(cis_phased_out[i]) "=> all CmpHET partners in CIS; gene excluded from CmpHET" else "", "\n")
     if(!is.na(phase_id_full[i])) {
-      same_gene_idx <- which(gene_symbol == gene_symbol[i] & is_HET & keep_AR & seq_along(gene_symbol) != i)
+      same_gene_idx <- setdiff(intersect(which(gene_symbol == gene_symbol[i]), het_idx_all), i)
       if(length(same_gene_idx) > 0) {
         cat("Other HET variants in same gene:\n")
         for(j in same_gene_idx) {
@@ -918,7 +956,7 @@ priorBestVariant <- function(variants, sampleName, filter="", isCodingVar=TRUE,
     cat("[", if(is_XL[i]  & keep_AR_i) "YES" else "no", "] XLink\n")
     in_cmphet <- i %in% cmphet_idx
     cat("[", if(in_cmphet) "YES" else "no", "] CmpHET (pre-phasing)",
-        if(!in_cmphet & is_HET[i] & keep_AR_i) "(HET passes AR but gene has <2 variants)" else "", "\n")
+        if(!in_cmphet & is_HET[i] & keep_AR_i) "(HET passes AR but gene has <2 HET variants with VariantScore > 0)" else "", "\n")
     cmphet_final <- tableEnsemble[tableEnsemble$inheritance == "CmpHET", ]
     in_final  <- paste(variants$CHROM[i], variants$POS[i], variants$REF[i], variants$ALT[i], gene_symbol[i]) %in%
       paste(cmphet_final$CHROM, cmphet_final$POS, cmphet_final$REF, cmphet_final$ALT, cmphet_final$genesList)
